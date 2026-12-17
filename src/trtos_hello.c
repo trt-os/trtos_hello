@@ -6,14 +6,14 @@ __attribute__((import_module("env"), import_name("trtos_syscall")))
 extern int trtos_syscall(int nr, int a, int b, int c, int d, int e);
 #define SYS(nr, a, b, c) trtos_syscall(TRTOS_SYS_##nr, (int)(a), (int)(b), (int)(c), 0, 0)
 
-#define W 640
-#define H 480
+#define MAXW 16384
 #define RGB(r, g, b) (0xff000000u | (b) << 16 | (g) << 8 | (r))   // memory order R,G,B,A
-static uint32_t px[W * H];
+static uint32_t line[MAXW];   // the screen is drawn one row at a time, so any height works
 
-static void rect(int x, int y, int w, int h, uint32_t c) {
-    for (int j = y; j < y + h; j++)
-        for (int i = x; i < x + w; i++) px[j * W + i] = c;
+// fill the part of row y covered by a w*h rectangle at (x, y0), clipped to the screen width W
+static void span(int y, int W, int x, int y0, int w, int h, uint32_t c) {
+    if (y < y0 || y >= y0 + h) return;
+    for (int i = x < 0 ? 0 : x; i < x + w && i < W; i++) line[i] = c;
 }
 
 // 5x7 glyphs, one byte per row, bit 4 = leftmost
@@ -26,20 +26,26 @@ static const uint8_t X[7] = {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04};
 __attribute__((export_name("trtos_start")))
 void trtos_start(void) {
     static const uint8_t *const text[6] = {T, R, T, O, S, X};
-    const int s = 12, tw = 6 * 6 * s - s;
     int size[2];
     int fd = SYS(openat, TRTOS_AT_FDCWD, "/dev/fb0", TRTOS_O_WRONLY);
-    if (fd < 0 || SYS(ioctl, fd, TRTOS_FBIOGET_SIZE, size) < 0 || size[0] != W || size[1] != H)
+    if (fd < 0 || SYS(ioctl, fd, TRTOS_FBIOGET_SIZE, size) < 0 || size[0] > MAXW)
         SYS(exit, 1, 0, 0);
-    rect(0, 0, W, H, RGB(0, 0, 0));
-    rect(80, 150, 480, 180, RGB(255, 255, 255));
-    rect(86, 156, 468, 168, RGB(20, 40, 90));
-    for (int n = 0; n < 6; n++)
-        for (int y = 0; y < 7; y++)
-            for (int x = 0; x < 5; x++)
-                if (text[n][y] >> (4 - x) & 1)
-                    rect((W - tw) / 2 + (n * 6 + x) * s, (H - 7 * s) / 2 + y * s, s, s, RGB(255, 255, 255));
-    SYS(write, fd, px, sizeof px);
+    const int W = size[0], H = size[1];
+    int s = W / 54 < H / 40 ? W / 54 : H / 40;          // glyph pixel size
+    if (s < 1) s = 1;
+    const int bw = 40 * s, bh = 15 * s, tw = 35 * s, edge = s / 2 + 1;
+    const int bx = (W - bw) / 2, by = (H - bh) / 2;
+    for (int y = 0; y < H; y++) {
+        span(y, W, 0, 0, W, H, RGB(0, 0, 0));
+        span(y, W, bx, by, bw, bh, RGB(255, 255, 255));
+        span(y, W, bx + edge, by + edge, bw - 2 * edge, bh - 2 * edge, RGB(20, 40, 90));
+        for (int n = 0; n < 6; n++)
+            for (int gy = 0; gy < 7; gy++)
+                for (int gx = 0; gx < 5; gx++)
+                    if (text[n][gy] >> (4 - gx) & 1)
+                        span(y, W, (W - tw) / 2 + (n * 6 + gx) * s, (H - 7 * s) / 2 + gy * s, s, s, RGB(255, 255, 255));
+        SYS(write, fd, line, W * 4);
+    }
     SYS(close, fd, 0, 0);
     SYS(exit, 0, 0, 0);
 }
